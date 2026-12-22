@@ -475,6 +475,7 @@ int main(int argc, char **argv) {
     int video_w = 0, video_h = 0;
     uint64_t last_seq = 0;
     bool need_render = true;
+    bool disconnected_unexpectedly = false;
     char dev_name[128] = "phone-control";
     bool prev_muted = false;
     pc_input_state_t input_state = {0};
@@ -491,6 +492,7 @@ int main(int argc, char **argv) {
             if (ev.type == SDL_QUIT) {
                 g_quit = 1;
             } else if (ev.type == evt_disconnected) {
+                if (!g_quit) disconnected_unexpectedly = true;
                 g_quit = 1;
             } else if (ev.type == evt_new_frame) {
                 need_render = true;
@@ -586,5 +588,10 @@ int main(int argc, char **argv) {
     SDL_DestroyRenderer(renderer);
     SDL_DestroyWindow(win);
     SDL_Quit();
+
+    if (disconnected_unexpectedly) {
+        show_error_dialog("Phone disconnected.");
+        return 1;
+    }
     return 0;
 }
