@@ -363,6 +363,10 @@ int main(int argc, char **argv) {
         }
     }
 
+    SDL_SetHint(SDL_HINT_APP_NAME, "phone-control");
+    SDL_SetHint("SDL_APP_ID", "phone-control");
+    SDL_SetHint("SDL_VIDEO_WAYLAND_WMCLASS", "phone-control");
+    SDL_SetHint("SDL_VIDEO_X11_WMCLASS", "phone-control");
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "2");
     SDL_SetHint(SDL_HINT_RENDER_VSYNC, "0");
     SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Phone Control
+Comment=Low-latency Android remote control
+Exec=phone-control
+Icon=phone-control
+Terminal=false
+Categories=Utility;Network;RemoteAccess;
+Keywords=android;phone;mirror;remote;control;adb;
+StartupWMClass=phone-control

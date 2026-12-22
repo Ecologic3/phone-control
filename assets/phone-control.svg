@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1b2230"/>
+      <stop offset="100%" stop-color="#0d1118"/>
+    </linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#00e5ff"/>
+      <stop offset="55%" stop-color="#2979ff"/>
+      <stop offset="100%" stop-color="#5b4bff"/>
+    </linearGradient>
+    <linearGradient id="frame" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3c485e"/>
+      <stop offset="100%" stop-color="#1f2633"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded squircle app tile -->
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#bg)"/>
+  <rect x="14" y="14" width="228" height="228" rx="52" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+
+  <!-- Subtle wireless arc top-right -->
+  <path d="M 193 52 A 28 28 0 0 1 213 72" fill="none" stroke="#00e5ff" stroke-width="6" stroke-linecap="round" stroke-opacity="0.9"/>
+  <path d="M 193 36 A 44 44 0 0 1 227 70" fill="none" stroke="#00e5ff" stroke-width="6" stroke-linecap="round" stroke-opacity="0.45"/>
+
+  <!-- Phone body -->
+  <rect x="68" y="34" width="120" height="188" rx="24" fill="url(#frame)"/>
+  <rect x="74" y="40" width="108" height="176" rx="18" fill="#0b0e14"/>
+
+  <!-- Phone illuminated screen -->
+  <rect x="80" y="50" width="96" height="156" rx="12" fill="url(#screen)"/>
+
+  <!-- Camera punch-hole -->
+  <circle cx="128" cy="60" r="4" fill="#0b0e14" fill-opacity="0.85"/>
+
+  <!-- Crisp cursor arrow indicating remote control -->
+  <path d="M 110 92 L 110 156 L 126 142 L 138 166 L 149 160 L 137 137 L 158 135 Z"
+        fill="#ffffff" stroke="#0d1118" stroke-width="4" stroke-linejoin="round"/>
+
+  <!-- Gesture nav pill -->
+  <rect x="110" y="194" width="36" height="4.5" rx="2.25" fill="#ffffff" fill-opacity="0.9"/>
+</svg>

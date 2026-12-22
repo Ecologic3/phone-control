@@ -40,9 +40,18 @@ $(SERVER_DEX): $(SERVER_SRCS)
 install: all
 	install -Dm755 $(CLIENT_BIN) $(PREFIX)/bin/phone-control
 	install -Dm644 $(SERVER_DEX) $(PREFIX)/share/phone-control/phone-control-server.dex
+	install -Dm644 assets/phone-control.desktop $(PREFIX)/share/applications/phone-control.desktop
+	install -Dm644 assets/phone-control.svg $(PREFIX)/share/icons/hicolor/scalable/apps/phone-control.svg
+	@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database $(PREFIX)/share/applications 2>/dev/null || true
+	@command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f $(PREFIX)/share/icons/hicolor 2>/dev/null || true
 
 uninstall:
-	rm -f $(PREFIX)/bin/phone-control $(PREFIX)/share/phone-control/phone-control-server.dex
+	rm -f $(PREFIX)/bin/phone-control \
+	      $(PREFIX)/share/phone-control/phone-control-server.dex \
+	      $(PREFIX)/share/applications/phone-control.desktop \
+	      $(PREFIX)/share/icons/hicolor/scalable/apps/phone-control.svg
+	@command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database $(PREFIX)/share/applications 2>/dev/null || true
+	@command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q -t -f $(PREFIX)/share/icons/hicolor 2>/dev/null || true
 
 clean:
 	rm -rf $(BUILD_DIR)
