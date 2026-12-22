@@ -123,9 +123,9 @@ public final class AudioStreamer {
             sink.onAudioConfig(actualMode, SAMPLE_RATE, CHANNELS);
             ar.startRecording();
 
-            // Android stores remote_submix volume separately from speaker/BT and often defaults it to 0/muted.
-            // Unmute and raise remote_submix to full scale once routed so forwarded PC audio is audible,
-            // without changing physical speaker volume; restore prior mute state on disconnect.
+            // Android keeps a separate, persisted volume index for remote_submix that often starts at 0/muted.
+            // Only rescue that silent state with a moderate default; any level the user picked (phone volume
+            // keys or Alt+Up/Down while mirroring) is left alone. Max index is unity gain, ~2.5 dB per step.
             if (am != null) {
                 try {
                     Thread.sleep(150);
@@ -136,8 +136,8 @@ public final class AudioStreamer {
                         am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
                         touchedMute = true;
                     }
-                    if (curVol < maxVol / 2 && maxVol > 0) {
-                        am.setStreamVolume(AudioManager.STREAM_MUSIC, maxVol, 0);
+                    if (curVol == 0 && maxVol > 0) {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 3) / 5, 0);
                     }
                 } catch (Throwable ignored) {
                 }

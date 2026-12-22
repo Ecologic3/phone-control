@@ -101,7 +101,7 @@ phone-control --daemon-stop
 | `Alt+P` | Power button |
 | `Alt+O` | Toggle physical phone screen off/on |
 | `Alt+M` | Mute / unmute forwarded audio |
-| `Alt+Up` / `Alt+Down` | Volume Up / Down |
+| `Alt+Up` / `Alt+Down` | Phone volume Up / Down (also sets forwarded audio level, remembered by the phone) |
 | `Alt+F` | Fullscreen |
 | `Alt+R` | Reset window fit |
 | `Alt+K` | Request fresh video keyframe |
