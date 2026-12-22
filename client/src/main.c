@@ -1,0 +1,516 @@
+#define _POSIX_C_SOURCE 200809L
+#include "audio.h"
+#include "input.h"
+#include "net.h"
+#include "protocol.h"
+#include "video.h"
+
+#include <SDL2/SDL.h>
+#include <signal.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static volatile sig_atomic_t g_quit = 0;
+
+static void on_signal(int sig) {
+    (void)sig;
+    g_quit = 1;
+}
+
+typedef struct {
+    pc_conn_t *conn;
+    pc_video_t *video;
+    pc_audio_t *audio;
+    uint32_t evt_video_cfg;
+    uint32_t evt_clipboard;
+    uint32_t evt_device_name;
+    uint32_t evt_disconnected;
+    bool running;
+    bool stats;
+} recv_ctx_t;
+
+static int recv_thread_fn(void *arg) {
+    recv_ctx_t *rc = (recv_ctx_t *)arg;
+    uint8_t *buf = NULL;
+    size_t cap = 0;
+
+    uint64_t stat_t0 = SDL_GetTicks64();
+    uint64_t v_frames = 0, v_bytes = 0, a_pkts = 0, a_samples = 0, a_errs = 0;
+    int cur_vw = 0, cur_vh = 0, cur_acodec = 0;
+
+    while (rc->running && !g_quit) {
+        uint8_t hdr[5];
+        if (!pc_net_read_exact(rc->conn->fd, hdr, sizeof(hdr))) {
+            break;
+        }
+        uint8_t type = hdr[0];
+        uint32_t len = get_u32_be(hdr + 1);
+        if (len > 16 * 1024 * 1024) {
+            fprintf(stderr, "[net] invalid packet size %u\n", len);
+            break;
+        }
+        if (len > cap) {
+            uint8_t *nb = realloc(buf, len + 1);
+            if (!nb) break;
+            buf = nb;
+            cap = len;
+        }
+        if (len > 0 && !pc_net_read_exact(rc->conn->fd, buf, len)) {
+            break;
+        }
+
+        switch (type) {
+            case MSG_VIDEO_CONFIG:
+                if (len >= 6) {
+                    int codec = buf[0];
+                    int w = get_u16_be(buf + 1);
+                    int h = get_u16_be(buf + 3);
+                    cur_vw = w;
+                    cur_vh = h;
+                    pc_video_configure(rc->video, codec, w, h);
+                    SDL_Event ev;
+                    SDL_zero(ev);
+                    ev.type = rc->evt_video_cfg;
+                    ev.user.code = (w << 16) | (h & 0xFFFF);
+                    SDL_PushEvent(&ev);
+                }
+                break;
+
+            case MSG_VIDEO_PACKET:
+                if (len > 9) {
+                    uint64_t pts = get_u64_be(buf);
+                    uint8_t flags = buf[8];
+                    v_bytes += len - 9;
+                    if (pc_video_decode_packet(rc->video, buf + 9, len - 9, pts, flags)) {
+                        v_frames++;
+                    }
+                }
+                break;
+
+            case MSG_AUDIO_CONFIG:
+                if (len >= 6) {
+                    int codec = buf[0];
+                    int sr = (int)get_u32_be(buf + 1);
+                    int ch = buf[5];
+                    cur_acodec = codec;
+                    pc_audio_configure(rc->audio, codec, sr, ch);
+                }
+                break;
+
+            case MSG_AUDIO_PACKET:
+                if (len > 8) {
+                    int s = pc_audio_push_packet(rc->audio, buf + 8, len - 8);
+                    if (s > 0) {
+                        a_pkts++;
+                        a_samples += (uint64_t)s;
+                    } else if (s < 0) {
+                        a_errs++;
+                    }
+                }
+                break;
+
+            case MSG_CLIPBOARD:
+                if (len > 0) {
+                    char *text = malloc(len + 1);
+                    if (text) {
+                        memcpy(text, buf, len);
+                        text[len] = '\0';
+                        SDL_Event ev;
+                        SDL_zero(ev);
+                        ev.type = rc->evt_clipboard;
+                        ev.user.data1 = text;
+                        SDL_PushEvent(&ev);
+                    }
+                }
+                break;
+
+            case MSG_DEVICE_INFO:
+                if (len >= 1) {
+                    uint8_t n = buf[0];
+                    if (1u + n <= len) {
+                        char *name = malloc((size_t)n + 1);
+                        if (name) {
+                            memcpy(name, buf + 1, n);
+                            name[n] = '\0';
+                            SDL_Event ev;
+                            SDL_zero(ev);
+                            ev.type = rc->evt_device_name;
+                            ev.user.data1 = name;
+                            SDL_PushEvent(&ev);
+                        }
+                    }
+                }
+                break;
+
+            default:
+                break;
+        }
+
+        if (rc->stats) {
+            uint64_t now = SDL_GetTicks64();
+            if (now - stat_t0 >= 1000) {
+                double dt = (double)(now - stat_t0) / 1000.0;
+                fprintf(stderr, "[stats] video %dx%d %.1f fps (%.2f Mbps) | audio codec=%d %.0f pkt/s %.0f smp/s errs=%llu\n",
+                        cur_vw, cur_vh, v_frames / dt, (v_bytes * 8.0) / (dt * 1e6),
+                        cur_acodec, a_pkts / dt, a_samples / dt, (unsigned long long)a_errs);
+                stat_t0 = now;
+                v_frames = v_bytes = a_pkts = a_samples = a_errs = 0;
+            }
+        }
+    }
+
+    free(buf);
+    SDL_Event ev;
+    SDL_zero(ev);
+    ev.type = rc->evt_disconnected;
+    SDL_PushEvent(&ev);
+    return 0;
+}
+
+static void compute_fit_window(int vw, int vh, int *out_w, int *out_h) {
+    SDL_Rect bounds = { 0, 0, 1920, 1080 };
+    SDL_GetDisplayUsableBounds(0, &bounds);
+    int max_w = (int)(bounds.w * 0.85);
+    int max_h = (int)(bounds.h * 0.88);
+    if (max_w < 320) max_w = 320;
+    if (max_h < 320) max_h = 320;
+
+    double scale = 1.0;
+    if (vw > max_w) scale = (double)max_w / vw;
+    if (vh * scale > max_h) scale = (double)max_h / vh;
+    *out_w = (int)(vw * scale);
+    *out_h = (int)(vh * scale);
+}
+
+static SDL_Rect compute_dst_rect(int win_w, int win_h, int vw, int vh) {
+    SDL_Rect r = { 0, 0, win_w, win_h };
+    if (vw <= 0 || vh <= 0 || win_w <= 0 || win_h <= 0) return r;
+    double win_aspect = (double)win_w / win_h;
+    double vid_aspect = (double)vw / vh;
+    if (win_aspect > vid_aspect) {
+        r.h = win_h;
+        r.w = (int)(win_h * vid_aspect + 0.5);
+        r.x = (win_w - r.w) / 2;
+        r.y = 0;
+    } else {
+        r.w = win_w;
+        r.h = (int)(win_w / vid_aspect + 0.5);
+        r.x = 0;
+        r.y = (win_h - r.h) / 2;
+    }
+    return r;
+}
+
+static void print_usage(const char *prog) {
+    printf(
+        "Usage: %s [options] [host]\n\n"
+        "Connection:\n"
+        "  -H, --host <ip>        Connect directly to persistent daemon (no ADB needed)\n"
+        "  -p, --port <port>      Daemon TCP port (default: %d)\n"
+        "  -s, --serial <serial>  ADB device serial\n"
+        "      --daemon-start     Bootstrap persistent wireless daemon on phone via ADB\n"
+        "      --daemon-stop      Stop persistent wireless daemon\n\n"
+        "Stream quality:\n"
+        "  -f, --fps <n>          Target FPS (default: 120)\n"
+        "  -b, --bitrate <mbps>   Video bitrate in Mbps (default: 16)\n"
+        "  -m, --max-size <px>    Max dimension, 0 = native (default: 0)\n"
+        "      --hevc             Use HEVC (H.265) instead of H.264\n"
+        "      --no-audio         Disable phone audio forwarding\n"
+        "      --pcm-audio        Send uncompressed 48kHz stereo PCM instead of Opus\n"
+        "      --screen-off       Turn physical phone screen off on connect\n"
+        "      --borderless       Launch borderless window\n"
+        "      --always-on-top    Keep window above other windows\n"
+        "      --stats            Print live FPS/bitrate/audio stats to stderr\n"
+        "  -h, --help             Show this help\n\n"
+        "Shortcuts:\n"
+        "  Left click/drag   Touch / swipe        Ctrl+Left drag    Pinch to zoom\n"
+        "  Right click       Back                 Middle click      Home\n"
+        "  Mouse X1/X2       Back / Recents       Scroll wheel      Scroll\n"
+        "  Ctrl+V            Sync clipboard+paste Alt+O             Toggle phone screen off\n"
+        "  Alt+H/B/S/N/P     Home/Back/Recents/Notifications/Power\n"
+        "  Alt+M             Mute audio           Alt+F             Fullscreen\n"
+        "  Alt+Up/Down       Volume Up/Down       Alt+R             Reset window fit\n",
+        prog, PC_DEFAULT_PORT);
+}
+
+int main(int argc, char **argv) {
+    const char *host = NULL;
+    const char *serial = NULL;
+    int port = PC_DEFAULT_PORT;
+    bool daemon_start = false;
+    bool daemon_stop = false;
+    bool borderless = false;
+    bool always_on_top = false;
+    bool show_stats = false;
+
+    pc_session_cfg_t cfg = {
+        .max_size = 0,
+        .bitrate = 16000000,
+        .fps = 120,
+        .video_codec = PC_VCODEC_H264,
+        .audio_mode = PC_AUDIO_OPUS,
+        .flags = 0
+    };
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+            print_usage(argv[0]);
+            return 0;
+        } else if ((!strcmp(argv[i], "-H") || !strcmp(argv[i], "--host")) && i + 1 < argc) {
+            host = argv[++i];
+        } else if ((!strcmp(argv[i], "-p") || !strcmp(argv[i], "--port")) && i + 1 < argc) {
+            port = atoi(argv[++i]);
+        } else if ((!strcmp(argv[i], "-s") || !strcmp(argv[i], "--serial")) && i + 1 < argc) {
+            serial = argv[++i];
+        } else if ((!strcmp(argv[i], "-f") || !strcmp(argv[i], "--fps")) && i + 1 < argc) {
+            cfg.fps = (uint16_t)atoi(argv[++i]);
+        } else if ((!strcmp(argv[i], "-b") || !strcmp(argv[i], "--bitrate")) && i + 1 < argc) {
+            double mbps = atof(argv[++i]);
+            if (mbps > 0.5) cfg.bitrate = (uint32_t)(mbps * 1000000.0);
+        } else if ((!strcmp(argv[i], "-m") || !strcmp(argv[i], "--max-size")) && i + 1 < argc) {
+            cfg.max_size = (uint32_t)atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--hevc")) {
+            cfg.video_codec = PC_VCODEC_HEVC;
+        } else if (!strcmp(argv[i], "--no-audio")) {
+            cfg.audio_mode = PC_AUDIO_OFF;
+        } else if (!strcmp(argv[i], "--pcm-audio")) {
+            cfg.audio_mode = PC_AUDIO_PCM16;
+        } else if (!strcmp(argv[i], "--screen-off")) {
+            cfg.flags |= 1;
+        } else if (!strcmp(argv[i], "--borderless")) {
+            borderless = true;
+        } else if (!strcmp(argv[i], "--always-on-top")) {
+            always_on_top = true;
+        } else if (!strcmp(argv[i], "--stats")) {
+            show_stats = true;
+        } else if (!strcmp(argv[i], "--daemon-start")) {
+            daemon_start = true;
+        } else if (!strcmp(argv[i], "--daemon-stop")) {
+            daemon_stop = true;
+        } else if (argv[i][0] != '-' && !host) {
+            host = argv[i];
+        } else {
+            fprintf(stderr, "Unknown option: %s\n", argv[i]);
+            return 1;
+        }
+    }
+
+    if (daemon_stop) {
+        return pc_daemon_stop(host, port, serial) ? 0 : 1;
+    }
+
+    char dex_path[600] = {0};
+    if (daemon_start) {
+        char adb_serial[128];
+        if (!pc_adb_find_device(serial, adb_serial, sizeof(adb_serial))) {
+            fprintf(stderr, "No ADB device connected to bootstrap daemon.\n");
+            return 1;
+        }
+        if (!pc_find_dex_path(dex_path, sizeof(dex_path))) {
+            fprintf(stderr, "phone-control-server.dex not found. Run `make` first.\n");
+            return 1;
+        }
+        char detected_host[128] = {0};
+        return pc_daemon_start(adb_serial, dex_path, port, detected_host, sizeof(detected_host)) ? 0 : 1;
+    }
+
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+
+    // Connect: explicit --host -> TCP daemon; else try ADB USB/wireless -> fallback to saved daemon host
+    pc_conn_t conn;
+    bool connected = false;
+    char saved_host[128] = {0};
+    char token[128] = {0};
+
+    if (host) {
+        pc_load_or_create_token(token, sizeof(token), false);
+        if (pc_conn_open_tcp(&conn, host, port, token, &cfg)) {
+            pc_save_last_host(host);
+            connected = true;
+        } else {
+            fprintf(stderr, "Failed to connect to daemon at %s:%d\n", host, port);
+            return 1;
+        }
+    } else {
+        char adb_serial[128];
+        if (pc_adb_find_device(serial, adb_serial, sizeof(adb_serial))) {
+            if (!pc_find_dex_path(dex_path, sizeof(dex_path))) {
+                fprintf(stderr, "phone-control-server.dex not found.\n");
+                return 1;
+            }
+            if (pc_conn_open_adb(&conn, adb_serial, dex_path, &cfg)) {
+                connected = true;
+            }
+        }
+        if (!connected && pc_load_last_host(saved_host, sizeof(saved_host)) &&
+            pc_load_or_create_token(token, sizeof(token), false)) {
+            fprintf(stderr, "No ADB device found; trying wireless daemon at %s:%d...\n", saved_host, port);
+            if (pc_conn_open_tcp(&conn, saved_host, port, token, &cfg)) {
+                connected = true;
+            }
+        }
+        if (!connected) {
+            fprintf(stderr, "Could not connect via ADB or wireless daemon.\n"
+                            "Plug in USB with USB Debugging enabled, or run `--daemon-start` once for wireless.\n");
+            return 1;
+        }
+    }
+
+    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "2");
+    SDL_SetHint(SDL_HINT_RENDER_VSYNC, "0");
+    SDL_SetHint(SDL_HINT_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR, "0");
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_EVENTS) != 0) {
+        fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        pc_conn_close(&conn);
+        return 1;
+    }
+
+    uint32_t evt_base = SDL_RegisterEvents(5);
+    uint32_t evt_new_frame    = evt_base + 0;
+    uint32_t evt_video_cfg    = evt_base + 1;
+    uint32_t evt_clipboard    = evt_base + 2;
+    uint32_t evt_device_name  = evt_base + 3;
+    uint32_t evt_disconnected = evt_base + 4;
+
+    Uint32 win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+    if (borderless) win_flags |= SDL_WINDOW_BORDERLESS;
+    if (always_on_top) win_flags |= SDL_WINDOW_ALWAYS_ON_TOP;
+
+    SDL_Window *win = SDL_CreateWindow("phone-control",
+                                       SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                       440, 960, win_flags);
+    if (!win) {
+        fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+        pc_conn_close(&conn);
+        SDL_Quit();
+        return 1;
+    }
+
+    SDL_Renderer *renderer = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED);
+    if (!renderer) {
+        renderer = SDL_CreateRenderer(win, -1, 0);
+    }
+
+    pc_video_t *video = pc_video_create(evt_new_frame);
+    pc_audio_t *audio = pc_audio_create();
+
+    recv_ctx_t rc = {
+        .conn = &conn,
+        .video = video,
+        .audio = audio,
+        .evt_video_cfg = evt_video_cfg,
+        .evt_clipboard = evt_clipboard,
+        .evt_device_name = evt_device_name,
+        .evt_disconnected = evt_disconnected,
+        .running = true,
+        .stats = show_stats
+    };
+    SDL_Thread *recv_thread = SDL_CreateThread(recv_thread_fn, "pc-recv", &rc);
+
+    SDL_StartTextInput();
+
+    SDL_Texture *tex = NULL;
+    int video_w = 0, video_h = 0;
+    uint64_t last_seq = 0;
+    bool need_render = true;
+    pc_input_state_t input_state = {0};
+    input_state.screen_off = (cfg.flags & 1) != 0;
+
+    while (!g_quit) {
+        SDL_Event ev;
+        if (!SDL_WaitEventTimeout(&ev, 100)) {
+            continue;
+        }
+
+        do {
+            if (ev.type == SDL_QUIT) {
+                g_quit = 1;
+            } else if (ev.type == evt_disconnected) {
+                g_quit = 1;
+            } else if (ev.type == evt_new_frame) {
+                need_render = true;
+            } else if (ev.type == evt_video_cfg) {
+                int w = (ev.user.code >> 16) & 0xFFFF;
+                int h = ev.user.code & 0xFFFF;
+                if (w > 0 && h > 0) {
+                    video_w = w;
+                    video_h = h;
+                    if (!input_state.fullscreen) {
+                        int fw, fh;
+                        compute_fit_window(w, h, &fw, &fh);
+                        SDL_SetWindowSize(win, fw, fh);
+                    }
+                    need_render = true;
+                }
+            } else if (ev.type == evt_clipboard) {
+                char *text = (char *)ev.user.data1;
+                if (text) {
+                    SDL_SetClipboardText(text);
+                    free(text);
+                }
+            } else if (ev.type == evt_device_name) {
+                char *name = (char *)ev.user.data1;
+                if (name) {
+                    SDL_SetWindowTitle(win, name);
+                    free(name);
+                }
+            } else {
+                if (ev.type == SDL_WINDOWEVENT) {
+                    if (ev.window.event == SDL_WINDOWEVENT_EXPOSED ||
+                        ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                        ev.window.event == SDL_WINDOWEVENT_RESIZED) {
+                        need_render = true;
+                    }
+                }
+                int win_w = 0, win_h = 0;
+                SDL_GetWindowSize(win, &win_w, &win_h);
+                SDL_Rect dst_win = compute_dst_rect(win_w, win_h, video_w, video_h);
+                pc_input_handle_event(&input_state, &conn, audio, win, &dst_win, video_w, video_h, &ev);
+                if (input_state.reset_window_requested && video_w > 0 && video_h > 0) {
+                    input_state.reset_window_requested = false;
+                    int fw, fh;
+                    compute_fit_window(video_w, video_h, &fw, &fh);
+                    SDL_SetWindowSize(win, fw, fh);
+                    need_render = true;
+                }
+            }
+        } while (!g_quit && SDL_PollEvent(&ev));
+
+        if (need_render && !g_quit) {
+            need_render = false;
+            int uw = video_w, uh = video_h;
+            pc_video_upload_latest(video, renderer, &tex, &uw, &uh, &last_seq);
+            if (uw > 0 && uh > 0) {
+                video_w = uw;
+                video_h = uh;
+            }
+
+            int rw = 0, rh = 0;
+            SDL_GetRendererOutputSize(renderer, &rw, &rh);
+            SDL_Rect dst = compute_dst_rect(rw, rh, video_w, video_h);
+
+            SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+            SDL_RenderClear(renderer);
+            if (tex) {
+                SDL_RenderCopy(renderer, tex, NULL, &dst);
+            }
+            SDL_RenderPresent(renderer);
+        }
+    }
+
+    rc.running = false;
+    pc_conn_close(&conn);
+    SDL_WaitThread(recv_thread, NULL);
+
+    if (tex) SDL_DestroyTexture(tex);
+    pc_audio_destroy(audio);
+    pc_video_destroy(video);
+    SDL_DestroyRenderer(renderer);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return 0;
+}
