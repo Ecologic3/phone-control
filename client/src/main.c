@@ -6,18 +6,56 @@
 #include "video.h"
 
 #include <SDL2/SDL.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static volatile sig_atomic_t g_quit = 0;
 
 static void on_signal(int sig) {
     (void)sig;
     g_quit = 1;
+}
+
+static bool try_exec_dialog(char *const argv[]) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        int devnull = open("/dev/null", O_RDWR);
+        if (devnull >= 0) {
+            dup2(devnull, 0);
+            dup2(devnull, 1);
+            dup2(devnull, 2);
+            close(devnull);
+        }
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    if (pid < 0) return false;
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0) return false;
+    return WIFEXITED(status) && WEXITSTATUS(status) != 127;
+}
+
+static void show_error_dialog(const char *msg) {
+    fprintf(stderr, "%s\n", msg);
+
+    const char *drv = getenv("SDL_VIDEODRIVER");
+    if (drv && strcmp(drv, "dummy") == 0) return;
+    if (!getenv("WAYLAND_DISPLAY") && !getenv("DISPLAY")) return;
+
+    char *kdialog_argv[] = { "kdialog", "--title", "Phone Control", "--icon", "phone-control", "--error", (char *)msg, NULL };
+    if (try_exec_dialog(kdialog_argv)) return;
+
+    char *zenity_argv[] = { "zenity", "--error", "--title=Phone Control", "--no-markup", "--text", (char *)msg, NULL };
+    if (try_exec_dialog(zenity_argv)) return;
+
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Phone Control", msg, NULL);
 }
 
 typedef struct {
@@ -335,14 +373,18 @@ int main(int argc, char **argv) {
             pc_save_last_host(host);
             connected = true;
         } else {
-            fprintf(stderr, "Failed to connect to daemon at %s:%d\n", host, port);
+            char err[256];
+            snprintf(err, sizeof(err), "Could not connect to %s:%d.", host, port);
+            show_error_dialog(err);
             return 1;
         }
     } else {
         char adb_serial[128];
+        bool adb_attempted = false;
         if (pc_adb_find_device(serial, adb_serial, sizeof(adb_serial))) {
+            adb_attempted = true;
             if (!pc_find_dex_path(dex_path, sizeof(dex_path))) {
-                fprintf(stderr, "phone-control-server.dex not found.\n");
+                show_error_dialog("phone-control-server.dex not found.");
                 return 1;
             }
             if (pc_conn_open_adb(&conn, adb_serial, dex_path, &cfg)) {
@@ -357,8 +399,17 @@ int main(int argc, char **argv) {
             }
         }
         if (!connected) {
-            fprintf(stderr, "Could not connect via ADB or wireless daemon.\n"
-                            "Plug in USB with USB Debugging enabled, or run `--daemon-start` once for wireless.\n");
+            if (adb_attempted) {
+                char err[256];
+                snprintf(err, sizeof(err), "Failed to connect to ADB device %s.", adb_serial);
+                show_error_dialog(err);
+            } else if (saved_host[0]) {
+                char err[256];
+                snprintf(err, sizeof(err), "No ADB device found, and wireless daemon at %s:%d is unreachable.", saved_host, port);
+                show_error_dialog(err);
+            } else {
+                show_error_dialog("No ADB device connected.");
+            }
             return 1;
         }
     }
