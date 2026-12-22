@@ -3,6 +3,7 @@ package dev.phonecontrol;
 import android.content.Context;
 import android.media.AudioAttributes;
 import android.media.AudioFormat;
+import android.media.AudioManager;
 import android.media.AudioRecord;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
@@ -86,7 +87,18 @@ public final class AudioStreamer {
     private void runCapture() {
         AudioRecord ar = null;
         MediaCodec opusCodec = null;
+        AudioManager am = null;
+        boolean wasMuted = false;
+        boolean touchedMute = false;
         try {
+            try {
+                am = (AudioManager) FakeContext.get().getSystemService(Context.AUDIO_SERVICE);
+                if (am != null) {
+                    wasMuted = am.isStreamMute(AudioManager.STREAM_MUSIC);
+                }
+            } catch (Throwable ignored) {
+            }
+
             ar = createAudioRecord();
             int actualMode = requestedMode;
 
@@ -111,6 +123,26 @@ public final class AudioStreamer {
             sink.onAudioConfig(actualMode, SAMPLE_RATE, CHANNELS);
             ar.startRecording();
 
+            // Android stores remote_submix volume separately from speaker/BT and often defaults it to 0/muted.
+            // Unmute and raise remote_submix to full scale once routed so forwarded PC audio is audible,
+            // without changing physical speaker volume; restore prior mute state on disconnect.
+            if (am != null) {
+                try {
+                    Thread.sleep(150);
+                    int curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                    int maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
+                    boolean curMuted = am.isStreamMute(AudioManager.STREAM_MUSIC);
+                    if (curMuted) {
+                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
+                        touchedMute = true;
+                    }
+                    if (curVol < maxVol / 2 && maxVol > 0) {
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, maxVol, 0);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+
             if (actualMode == AUDIO_PCM16 || opusCodec == null) {
                 runPcmLoop(ar);
             } else {
@@ -128,6 +160,13 @@ public final class AudioStreamer {
             if (opusCodec != null) {
                 try { opusCodec.stop(); } catch (Throwable ignored) {}
                 try { opusCodec.release(); } catch (Throwable ignored) {}
+            }
+            if (am != null && wasMuted && touchedMute) {
+                try {
+                    Thread.sleep(150);
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
+                } catch (Throwable ignored) {
+                }
             }
         }
     }

@@ -125,6 +125,8 @@ static uint32_t sdl_mod_to_android(Uint16 mod) {
 static int sdl_key_to_android(SDL_Keycode sym) {
     if (sym >= SDLK_a && sym <= SDLK_z) return AKEYCODE_A + (sym - SDLK_a);
     if (sym >= SDLK_0 && sym <= SDLK_9) return AKEYCODE_0 + (sym - SDLK_0);
+    if (sym >= SDLK_KP_1 && sym <= SDLK_KP_9) return AKEYCODE_0 + 1 + (sym - SDLK_KP_1);
+    if (sym == SDLK_KP_0) return AKEYCODE_0;
     switch (sym) {
         case SDLK_RETURN:
         case SDLK_KP_ENTER: return AKEYCODE_ENTER;

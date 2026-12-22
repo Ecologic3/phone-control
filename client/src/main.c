@@ -39,7 +39,7 @@ static int recv_thread_fn(void *arg) {
 
     uint64_t stat_t0 = SDL_GetTicks64();
     uint64_t v_frames = 0, v_bytes = 0, a_pkts = 0, a_samples = 0, a_errs = 0;
-    int cur_vw = 0, cur_vh = 0, cur_acodec = 0;
+    int cur_vw = 0, cur_vh = 0, cur_acodec = 0, a_peak = 0;
 
     while (rc->running && !g_quit) {
         uint8_t hdr[5];
@@ -102,10 +102,12 @@ static int recv_thread_fn(void *arg) {
 
             case MSG_AUDIO_PACKET:
                 if (len > 8) {
-                    int s = pc_audio_push_packet(rc->audio, buf + 8, len - 8);
+                    int peak = 0;
+                    int s = pc_audio_push_packet(rc->audio, buf + 8, len - 8, &peak);
                     if (s > 0) {
                         a_pkts++;
                         a_samples += (uint64_t)s;
+                        if (peak > a_peak) a_peak = peak;
                     } else if (s < 0) {
                         a_errs++;
                     }
@@ -153,11 +155,12 @@ static int recv_thread_fn(void *arg) {
             uint64_t now = SDL_GetTicks64();
             if (now - stat_t0 >= 1000) {
                 double dt = (double)(now - stat_t0) / 1000.0;
-                fprintf(stderr, "[stats] video %dx%d %.1f fps (%.2f Mbps) | audio codec=%d %.0f pkt/s %.0f smp/s errs=%llu\n",
+                fprintf(stderr, "[stats] video %dx%d %.1f fps (%.2f Mbps) | audio codec=%d %.0f pkt/s %.0f smp/s peak=%d errs=%llu\n",
                         cur_vw, cur_vh, v_frames / dt, (v_bytes * 8.0) / (dt * 1e6),
-                        cur_acodec, a_pkts / dt, a_samples / dt, (unsigned long long)a_errs);
+                        cur_acodec, a_pkts / dt, a_samples / dt, a_peak, (unsigned long long)a_errs);
                 stat_t0 = now;
                 v_frames = v_bytes = a_pkts = a_samples = a_errs = 0;
+                a_peak = 0;
             }
         }
     }
@@ -417,8 +420,11 @@ int main(int argc, char **argv) {
     int video_w = 0, video_h = 0;
     uint64_t last_seq = 0;
     bool need_render = true;
+    char dev_name[128] = "phone-control";
+    bool prev_muted = false;
     pc_input_state_t input_state = {0};
     input_state.screen_off = (cfg.flags & 1) != 0;
+    bool prev_screen_off = input_state.screen_off;
 
     while (!g_quit) {
         SDL_Event ev;
@@ -455,7 +461,8 @@ int main(int argc, char **argv) {
             } else if (ev.type == evt_device_name) {
                 char *name = (char *)ev.user.data1;
                 if (name) {
-                    SDL_SetWindowTitle(win, name);
+                    snprintf(dev_name, sizeof(dev_name), "%s", name);
+                    SDL_SetWindowTitle(win, dev_name);
                     free(name);
                 }
             } else {
@@ -476,6 +483,16 @@ int main(int argc, char **argv) {
                     compute_fit_window(video_w, video_h, &fw, &fh);
                     SDL_SetWindowSize(win, fw, fh);
                     need_render = true;
+                }
+                bool cur_muted = pc_audio_is_muted(audio);
+                if (cur_muted != prev_muted || input_state.screen_off != prev_screen_off) {
+                    prev_muted = cur_muted;
+                    prev_screen_off = input_state.screen_off;
+                    char title[192];
+                    snprintf(title, sizeof(title), "%s%s%s", dev_name,
+                             cur_muted ? " [muted]" : "",
+                             input_state.screen_off ? " [screen off]" : "");
+                    SDL_SetWindowTitle(win, title);
                 }
             }
         } while (!g_quit && SDL_PollEvent(&ev));

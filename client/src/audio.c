@@ -163,15 +163,34 @@ bool pc_audio_configure(pc_audio_t *a, int codec, int sample_rate, int channels)
     return true;
 }
 
-int pc_audio_push_packet(pc_audio_t *a, const uint8_t *data, size_t len) {
+int pc_audio_push_packet(pc_audio_t *a, const uint8_t *data, size_t len, int *out_peak) {
     if (!a || !a->dev || len == 0) return 0;
 
     if (a->codec == PC_AUDIO_PCM16) {
+        if (out_peak) {
+            const int16_t *pcm = (const int16_t *)data;
+            size_t cnt = len / 2;
+            int peak = 0;
+            for (size_t i = 0; i < cnt; i++) {
+                int v = pcm[i] < 0 ? -pcm[i] : pcm[i];
+                if (v > peak) peak = v;
+            }
+            *out_peak = peak;
+        }
         ring_push(a, data, len);
         return (int)(len / (size_t)(a->channels * 2));
     } else if (a->codec == PC_AUDIO_OPUS && a->opus) {
         int samples = opus_decode(a->opus, data, (opus_int32)len, a->decode_buf, 5760, 0);
         if (samples > 0) {
+            if (out_peak) {
+                int peak = 0;
+                int cnt = samples * a->channels;
+                for (int i = 0; i < cnt; i++) {
+                    int v = a->decode_buf[i] < 0 ? -a->decode_buf[i] : a->decode_buf[i];
+                    if (v > peak) peak = v;
+                }
+                *out_peak = peak;
+            }
             size_t bytes = (size_t)samples * (size_t)a->channels * sizeof(int16_t);
             ring_push(a, (const uint8_t *)a->decode_buf, bytes);
             return samples;
