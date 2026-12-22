@@ -383,7 +383,7 @@ int main(int argc, char **argv) {
     uint32_t evt_device_name  = evt_base + 3;
     uint32_t evt_disconnected = evt_base + 4;
 
-    Uint32 win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI;
+    Uint32 win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_MAXIMIZED;
     if (borderless) win_flags |= SDL_WINDOW_BORDERLESS;
     if (always_on_top) win_flags |= SDL_WINDOW_ALWAYS_ON_TOP;
 
@@ -449,7 +449,8 @@ int main(int argc, char **argv) {
                 if (w > 0 && h > 0) {
                     video_w = w;
                     video_h = h;
-                    if (!input_state.fullscreen) {
+                    Uint32 cur_flags = SDL_GetWindowFlags(win);
+                    if (!input_state.fullscreen && !(cur_flags & SDL_WINDOW_MAXIMIZED)) {
                         int fw, fh;
                         compute_fit_window(w, h, &fw, &fh);
                         SDL_SetWindowSize(win, fw, fh);
@@ -483,6 +484,7 @@ int main(int argc, char **argv) {
                 pc_input_handle_event(&input_state, &conn, audio, win, &dst_win, video_w, video_h, &ev);
                 if (input_state.reset_window_requested && video_w > 0 && video_h > 0) {
                     input_state.reset_window_requested = false;
+                    SDL_RestoreWindow(win);
                     int fw, fh;
                     compute_fit_window(video_w, video_h, &fw, &fh);
                     SDL_SetWindowSize(win, fw, fh);
