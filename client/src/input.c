@@ -15,8 +15,6 @@ enum {
     AKEYCODE_DPAD_DOWN = 20,
     AKEYCODE_DPAD_LEFT = 21,
     AKEYCODE_DPAD_RIGHT = 22,
-    AKEYCODE_VOLUME_UP = 24,
-    AKEYCODE_VOLUME_DOWN = 25,
     AKEYCODE_POWER = 26,
     AKEYCODE_A = 29,
     AKEYCODE_COMMA = 55,
@@ -317,10 +315,10 @@ void pc_input_handle_event(pc_input_state_t *st, pc_conn_t *conn, pc_audio_t *au
                         send_action(conn, ACT_REQUEST_KEYFRAME);
                         break;
                     case SDLK_UP:
-                        send_key_click(conn, AKEYCODE_VOLUME_UP);
+                        pc_audio_set_volume(audio, pc_audio_get_volume(audio) + PC_AUDIO_VOLUME_STEP);
                         break;
                     case SDLK_DOWN:
-                        send_key_click(conn, AKEYCODE_VOLUME_DOWN);
+                        pc_audio_set_volume(audio, pc_audio_get_volume(audio) - PC_AUDIO_VOLUME_STEP);
                         break;
                     default: break;
                 }

@@ -3,7 +3,7 @@
 Lightweight, ultra-low-latency Android remote control for Linux.
 
 - **120 Hz hardware screen mirroring** (Android `VirtualDisplay` -> hardware H.264/HEVC `MediaCodec` -> zero-buffer FFmpeg decode -> direct GPU YUV420P upload via SDL2)
-- **Phone audio forwarding** (48 kHz stereo Opus via `REMOTE_SUBMIX`, with raw PCM16 option and automatic fallback)
+- **Phone audio forwarding** (48 kHz stereo Opus via a loopback `AudioPolicy`, with raw PCM16 option and automatic fallback; never reads or changes the phone's volume or mute)
 - **Full input control** (async `InputManager` touch/swipe, `Ctrl+drag` two-finger pinch-to-zoom, scroll wheel, mouse back/home/recents, full keyboard + UTF-8 text)
 - **Bidirectional clipboard sync** (`Ctrl+V` pushes host clipboard and pastes; phone copies sync back automatically)
 - **Physical OLED screen-off mode** (`Alt+O` or `--screen-off`, automatically restored on exit)
@@ -29,7 +29,7 @@ sudo apt install libsdl2-dev libavcodec-dev libavutil-dev libswscale-dev libopus
 ```
 
 ### Android device
-- Android 10+ (tested up to Android 17 / API 37)
+- Android 10+ (tested up to Android 17 / API 37), Android 13+ for audio forwarding
 - USB Debugging enabled once in Developer Options
 
 ## Build & Install
@@ -101,7 +101,7 @@ phone-control --daemon-stop
 | `Alt+P` | Power button |
 | `Alt+O` | Toggle physical phone screen off/on |
 | `Alt+M` | Mute / unmute forwarded audio |
-| `Alt+Up` / `Alt+Down` | Phone volume Up / Down (also sets forwarded audio level, remembered by the phone) |
+| `Alt+Up` / `Alt+Down` | Desktop volume of forwarded audio Up / Down (remembered on the desktop) |
 | `Alt+F` | Fullscreen |
 | `Alt+R` | Reset window fit |
 | `Alt+K` | Request fresh video keyframe |

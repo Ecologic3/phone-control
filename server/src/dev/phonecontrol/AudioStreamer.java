@@ -20,7 +20,15 @@ public final class AudioStreamer {
     private static final int CHANNELS = 2;
     private static final int FRAME_MS = 20;
     private static final int FRAME_BYTES = (SAMPLE_RATE / 1000) * FRAME_MS * CHANNELS * 2; // 3840 bytes
-    private static final int REMOTE_SUBMIX = 8;
+    // Alarms, ringtones, notifications and calls are left out so they keep playing on the phone.
+    private static final int[] CAPTURED_USAGES = {
+            AudioAttributes.USAGE_UNKNOWN,
+            AudioAttributes.USAGE_MEDIA,
+            AudioAttributes.USAGE_GAME,
+            AudioAttributes.USAGE_ASSISTANT,
+            AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY,
+            AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE,
+    };
 
     public interface PacketSink {
         void onAudioConfig(int codec, int sampleRate, int channels) throws IOException;
@@ -32,6 +40,7 @@ public final class AudioStreamer {
     private volatile boolean running;
     private Thread feedThread;
     private Thread drainThread;
+    private Object audioPolicy;
 
     public AudioStreamer(int mode, PacketSink sink) {
         this.requestedMode = mode;
@@ -56,49 +65,87 @@ public final class AudioStreamer {
         }
     }
 
+    // Loopback policy mix: matching playback is diverted here at unity gain, before the phone's media volume
+    // and mute are applied, so the phone's volume state is never touched. Android drops the mix if we die.
     private AudioRecord createAudioRecord() throws Throwable {
-        AudioAttributes.Builder ab = new AudioAttributes.Builder();
-        Method sip = AudioAttributes.Builder.class.getMethod("setInternalCapturePreset", int.class);
-        sip.invoke(ab, REMOTE_SUBMIX);
-        AudioAttributes attrs = ab.build();
+        Class<?> ruleCls = Class.forName("android.media.audiopolicy.AudioMixingRule");
+        Class<?> ruleBuilderCls = Class.forName("android.media.audiopolicy.AudioMixingRule$Builder");
+        Class<?> mixCls = Class.forName("android.media.audiopolicy.AudioMix");
+        Class<?> mixBuilderCls = Class.forName("android.media.audiopolicy.AudioMix$Builder");
+        Class<?> policyCls = Class.forName("android.media.audiopolicy.AudioPolicy");
+        Class<?> policyBuilderCls = Class.forName("android.media.audiopolicy.AudioPolicy$Builder");
+
+        Object ruleBuilder = ruleBuilderCls.getConstructor().newInstance();
+        ruleBuilderCls.getMethod("setTargetMixRole", int.class)
+                .invoke(ruleBuilder, ruleCls.getField("MIX_ROLE_PLAYERS").getInt(null));
+        int matchUsage = ruleCls.getField("RULE_MATCH_ATTRIBUTE_USAGE").getInt(null);
+        Method addMixRule = ruleBuilderCls.getMethod("addMixRule", int.class, Object.class);
+        for (int usage : CAPTURED_USAGES) {
+            addMixRule.invoke(ruleBuilder, matchUsage, new AudioAttributes.Builder().setUsage(usage).build());
+        }
+        Object rule = ruleBuilderCls.getMethod("build").invoke(ruleBuilder);
 
         AudioFormat af = new AudioFormat.Builder()
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                 .setSampleRate(SAMPLE_RATE)
                 .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
                 .build();
+        Object mixBuilder = mixBuilderCls.getConstructor(ruleCls).newInstance(rule);
+        mixBuilderCls.getMethod("setFormat", AudioFormat.class).invoke(mixBuilder, af);
+        mixBuilderCls.getMethod("setRouteFlags", int.class)
+                .invoke(mixBuilder, mixCls.getField("ROUTE_FLAG_LOOP_BACK").getInt(null));
+        Object mix = mixBuilderCls.getMethod("build").invoke(mixBuilder);
 
-        int minBuf = AudioRecord.getMinBufferSize(SAMPLE_RATE, AudioFormat.CHANNEL_IN_STEREO, AudioFormat.ENCODING_PCM_16BIT);
-        int bufSize = Math.max(minBuf * 2, FRAME_BYTES * 4);
+        Object policyBuilder = policyBuilderCls.getConstructor(Context.class).newInstance(FakeContext.get());
+        policyBuilderCls.getMethod("addMix", mixCls).invoke(policyBuilder, mix);
+        Object policy = policyBuilderCls.getMethod("build").invoke(policyBuilder);
 
-        AudioRecord.Builder arb = new AudioRecord.Builder()
-                .setAudioFormat(af)
-                .setBufferSizeInBytes(bufSize);
-        AudioRecord.Builder.class.getMethod("setAudioAttributes", AudioAttributes.class).invoke(arb, attrs);
-        AudioRecord.Builder.class.getMethod("setContext", Context.class).invoke(arb, FakeContext.get());
-        AudioRecord ar = arb.build();
-        if (ar.getState() != AudioRecord.STATE_INITIALIZED) {
-            ar.release();
+        Method register = AudioManager.class.getDeclaredMethod("registerAudioPolicyStatic", policyCls);
+        register.setAccessible(true);
+        int status = (int) register.invoke(null, policy);
+        if (status != 0) {
+            throw new IllegalStateException("registerAudioPolicy failed: " + status);
+        }
+        audioPolicy = policy;
+
+        AudioRecord ar;
+        try {
+            AudioRecord.Builder arb = new AudioRecord.Builder();
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                arb.setContext(FakeContext.get());
+            }
+            ar = (AudioRecord) policyCls
+                    .getMethod("createAudioRecordSink", mixCls, AudioRecord.Builder.class)
+                    .invoke(policy, mix, arb);
+        } catch (NoSuchMethodException e) {
+            ar = (AudioRecord) policyCls
+                    .getMethod("createAudioRecordSink", mixCls)
+                    .invoke(policy, mix);
+        }
+        if (ar == null || ar.getState() != AudioRecord.STATE_INITIALIZED) {
+            if (ar != null) ar.release();
             throw new IllegalStateException("AudioRecord failed to initialize");
         }
         return ar;
     }
 
+    private void unregisterAudioPolicy() {
+        if (audioPolicy == null) return;
+        try {
+            Method unregister = AudioManager.class.getDeclaredMethod("unregisterAudioPolicyAsyncStatic",
+                    Class.forName("android.media.audiopolicy.AudioPolicy"));
+            unregister.setAccessible(true);
+            unregister.invoke(null, audioPolicy);
+        } catch (Throwable t) {
+            System.err.println("[Audio] unregisterAudioPolicy failed: " + t);
+        }
+        audioPolicy = null;
+    }
+
     private void runCapture() {
         AudioRecord ar = null;
         MediaCodec opusCodec = null;
-        AudioManager am = null;
-        boolean wasMuted = false;
-        boolean touchedMute = false;
         try {
-            try {
-                am = (AudioManager) FakeContext.get().getSystemService(Context.AUDIO_SERVICE);
-                if (am != null) {
-                    wasMuted = am.isStreamMute(AudioManager.STREAM_MUSIC);
-                }
-            } catch (Throwable ignored) {
-            }
-
             ar = createAudioRecord();
             int actualMode = requestedMode;
 
@@ -123,26 +170,6 @@ public final class AudioStreamer {
             sink.onAudioConfig(actualMode, SAMPLE_RATE, CHANNELS);
             ar.startRecording();
 
-            // Android keeps a separate, persisted volume index for remote_submix that often starts at 0/muted.
-            // Only rescue that silent state with a moderate default; any level the user picked (phone volume
-            // keys or Alt+Up/Down while mirroring) is left alone. Max index is unity gain, ~2.5 dB per step.
-            if (am != null) {
-                try {
-                    Thread.sleep(150);
-                    int curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
-                    int maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
-                    boolean curMuted = am.isStreamMute(AudioManager.STREAM_MUSIC);
-                    if (curMuted) {
-                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0);
-                        touchedMute = true;
-                    }
-                    if (curVol == 0 && maxVol > 0) {
-                        am.setStreamVolume(AudioManager.STREAM_MUSIC, (maxVol * 3) / 5, 0);
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-
             if (actualMode == AUDIO_PCM16 || opusCodec == null) {
                 runPcmLoop(ar);
             } else {
@@ -161,13 +188,7 @@ public final class AudioStreamer {
                 try { opusCodec.stop(); } catch (Throwable ignored) {}
                 try { opusCodec.release(); } catch (Throwable ignored) {}
             }
-            if (am != null && wasMuted && touchedMute) {
-                try {
-                    Thread.sleep(150);
-                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0);
-                } catch (Throwable ignored) {
-                }
-            }
+            unregisterAudioPolicy();
         }
     }
 

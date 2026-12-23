@@ -19,6 +19,8 @@ struct pc_audio {
     int sample_rate;
     int channels;
     bool muted;
+    int volume;
+    float gain;
     bool priming;
 
     SDL_mutex *mtx;
@@ -53,6 +55,12 @@ static void audio_callback(void *userdata, Uint8 *stream, int len) {
             memcpy(stream, a->ring + a->rpos, first);
             if (take > first) {
                 memcpy(stream + first, a->ring, take - first);
+            }
+            if (a->volume < 100) {
+                int16_t *pcm = (int16_t *)stream;
+                for (size_t i = 0; i < take / 2; i++) {
+                    pcm[i] = (int16_t)((float)pcm[i] * a->gain);
+                }
             }
         } else {
             memset(stream, 0, take);
@@ -102,6 +110,7 @@ pc_audio_t *pc_audio_create(void) {
     if (!a) return NULL;
     a->mtx = SDL_CreateMutex();
     a->priming = true;
+    pc_audio_set_volume(a, PC_AUDIO_DEFAULT_VOLUME);
     return a;
 }
 
@@ -213,4 +222,23 @@ bool pc_audio_is_muted(pc_audio_t *a) {
     bool m = a->muted;
     SDL_UnlockMutex(a->mtx);
     return m;
+}
+
+void pc_audio_set_volume(pc_audio_t *a, int percent) {
+    if (!a) return;
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    float level = (float)percent / 100.0f;
+    SDL_LockMutex(a->mtx);
+    a->volume = percent;
+    a->gain = level * level * level; // cubic taper, matches perceived loudness
+    SDL_UnlockMutex(a->mtx);
+}
+
+int pc_audio_get_volume(pc_audio_t *a) {
+    if (!a) return 0;
+    SDL_LockMutex(a->mtx);
+    int v = a->volume;
+    SDL_UnlockMutex(a->mtx);
+    return v;
 }

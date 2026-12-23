@@ -41,6 +41,8 @@ bool pc_conn_open_adb(pc_conn_t *c, const char *serial, const char *dex_path, co
 bool pc_load_or_create_token(char *out, size_t out_sz, bool create_if_missing);
 bool pc_load_last_host(char *out, size_t out_sz);
 void pc_save_last_host(const char *host);
+bool pc_load_volume(int *out);
+void pc_save_volume(int percent);
 
 bool pc_daemon_start(const char *serial, const char *dex_path, int port, char *out_host, size_t out_host_sz);
 bool pc_daemon_stop(const char *host, int port, const char *serial);

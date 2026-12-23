@@ -118,6 +118,29 @@ void pc_save_last_host(const char *host) {
     }
 }
 
+bool pc_load_volume(int *out) {
+    char dir[512], path[600];
+    get_config_dir(dir, sizeof(dir));
+    snprintf(path, sizeof(path), "%s/volume", dir);
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    bool ok = fscanf(f, "%d", out) == 1;
+    fclose(f);
+    return ok;
+}
+
+void pc_save_volume(int percent) {
+    ensure_config_dir();
+    char dir[512], path[600];
+    get_config_dir(dir, sizeof(dir));
+    snprintf(path, sizeof(path), "%s/volume", dir);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        dprintf(fd, "%d\n", percent);
+        close(fd);
+    }
+}
+
 bool pc_net_read_exact(int fd, void *buf, size_t len) {
     uint8_t *p = (uint8_t *)buf;
     size_t got = 0;

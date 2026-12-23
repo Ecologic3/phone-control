@@ -273,7 +273,7 @@ static void print_usage(const char *prog) {
         "  Ctrl+V            Sync clipboard+paste Alt+O             Toggle phone screen off\n"
         "  Alt+H/B/S/N/P     Home/Back/Recents/Notifications/Power\n"
         "  Alt+M             Mute audio           Alt+F             Fullscreen\n"
-        "  Alt+Up/Down       Volume Up/Down       Alt+R             Reset window fit\n",
+        "  Alt+Up/Down       Desktop volume       Alt+R             Reset window fit\n",
         prog, PC_DEFAULT_PORT);
 }
 
@@ -455,6 +455,8 @@ int main(int argc, char **argv) {
 
     pc_video_t *video = pc_video_create(evt_new_frame);
     pc_audio_t *audio = pc_audio_create();
+    int saved_volume = 0;
+    if (pc_load_volume(&saved_volume)) pc_audio_set_volume(audio, saved_volume);
 
     recv_ctx_t rc = {
         .conn = &conn,
@@ -478,6 +480,7 @@ int main(int argc, char **argv) {
     bool disconnected_unexpectedly = false;
     char dev_name[128] = "phone-control";
     bool prev_muted = false;
+    int prev_volume = pc_audio_get_volume(audio);
     pc_input_state_t input_state = {0};
     input_state.screen_off = (cfg.flags & 1) != 0;
     bool prev_screen_off = input_state.screen_off;
@@ -544,11 +547,14 @@ int main(int argc, char **argv) {
                     need_render = true;
                 }
                 bool cur_muted = pc_audio_is_muted(audio);
-                if (cur_muted != prev_muted || input_state.screen_off != prev_screen_off) {
+                int cur_volume = pc_audio_get_volume(audio);
+                if (cur_muted != prev_muted || cur_volume != prev_volume || input_state.screen_off != prev_screen_off) {
+                    if (cur_volume != prev_volume) pc_save_volume(cur_volume);
                     prev_muted = cur_muted;
+                    prev_volume = cur_volume;
                     prev_screen_off = input_state.screen_off;
                     char title[192];
-                    snprintf(title, sizeof(title), "%s%s%s", dev_name,
+                    snprintf(title, sizeof(title), "%s [volume %d%%]%s%s", dev_name, cur_volume,
                              cur_muted ? " [muted]" : "",
                              input_state.screen_off ? " [screen off]" : "");
                     SDL_SetWindowTitle(win, title);
