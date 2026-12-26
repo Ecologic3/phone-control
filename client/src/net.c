@@ -373,8 +373,8 @@ bool pc_adb_find_device(const char *requested_serial, char *out_serial, size_t o
             char serial[128], state[64];
             if (sscanf(line, "%127s %63s", serial, state) == 2 && strcmp(state, "device") == 0) {
                 if (!first_any[0]) snprintf(first_any, sizeof(first_any), "%s", serial);
-                // Prefer USB serial (no ':' and not mDNS _adb-tls)
-                if (!strchr(serial, ':') && !strstr(serial, "_adb") && !first_usb[0]) {
+                // Prefer physical USB device over wireless ADB and emulators
+                if (!strchr(serial, ':') && !strstr(serial, "_adb") && strncmp(serial, "emulator-", 9) != 0 && !first_usb[0]) {
                     snprintf(first_usb, sizeof(first_usb), "%s", serial);
                 }
             }
