@@ -24,6 +24,7 @@
 #define MSG_AUDIO_PACKET 0x04
 #define MSG_CLIPBOARD    0x05
 #define MSG_DEVICE_INFO  0x06
+#define MSG_SCREEN_STATE 0x07
 
 // Client -> Server message types
 #define CMD_TOUCH            0x10

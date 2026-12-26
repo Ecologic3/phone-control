@@ -65,6 +65,7 @@ typedef struct {
     uint32_t evt_video_cfg;
     uint32_t evt_clipboard;
     uint32_t evt_device_name;
+    uint32_t evt_screen_state;
     uint32_t evt_disconnected;
     bool running;
     bool stats;
@@ -185,6 +186,16 @@ static int recv_thread_fn(void *arg) {
                 }
                 break;
 
+            case MSG_SCREEN_STATE:
+                if (len >= 1) {
+                    SDL_Event ev;
+                    SDL_zero(ev);
+                    ev.type = rc->evt_screen_state;
+                    ev.user.code = (buf[0] == 0) ? 1 : 0; // 1 = screen off, 0 = screen on
+                    SDL_PushEvent(&ev);
+                }
+                break;
+
             default:
                 break;
         }
@@ -261,7 +272,8 @@ static void print_usage(const char *prog) {
         "      --hevc             Use HEVC (H.265) instead of H.264\n"
         "      --no-audio         Disable phone audio forwarding\n"
         "      --pcm-audio        Send uncompressed 48kHz stereo PCM instead of Opus\n"
-        "      --screen-off       Turn physical phone screen off on connect\n"
+        "  -S, --turn-screen-off  Turn phone screen off once unlocked (default)\n"
+        "      --keep-screen-on   Keep physical phone screen on while mirroring\n"
         "      --borderless       Launch borderless window\n"
         "      --always-on-top    Keep window above other windows\n"
         "      --stats            Print live FPS/bitrate/audio stats to stderr\n"
@@ -293,7 +305,7 @@ int main(int argc, char **argv) {
         .fps = 120,
         .video_codec = PC_VCODEC_H264,
         .audio_mode = PC_AUDIO_OPUS,
-        .flags = 0
+        .flags = 1 // smart screen-off once unlocked by default
     };
 
     for (int i = 1; i < argc; i++) {
@@ -319,8 +331,10 @@ int main(int argc, char **argv) {
             cfg.audio_mode = PC_AUDIO_OFF;
         } else if (!strcmp(argv[i], "--pcm-audio")) {
             cfg.audio_mode = PC_AUDIO_PCM16;
-        } else if (!strcmp(argv[i], "--screen-off")) {
+        } else if (!strcmp(argv[i], "-S") || !strcmp(argv[i], "--screen-off") || !strcmp(argv[i], "--turn-screen-off")) {
             cfg.flags |= 1;
+        } else if (!strcmp(argv[i], "--keep-screen-on")) {
+            cfg.flags &= ~1u;
         } else if (!strcmp(argv[i], "--borderless")) {
             borderless = true;
         } else if (!strcmp(argv[i], "--always-on-top")) {
@@ -427,12 +441,13 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    uint32_t evt_base = SDL_RegisterEvents(5);
+    uint32_t evt_base = SDL_RegisterEvents(6);
     uint32_t evt_new_frame    = evt_base + 0;
     uint32_t evt_video_cfg    = evt_base + 1;
     uint32_t evt_clipboard    = evt_base + 2;
     uint32_t evt_device_name  = evt_base + 3;
-    uint32_t evt_disconnected = evt_base + 4;
+    uint32_t evt_screen_state = evt_base + 4;
+    uint32_t evt_disconnected = evt_base + 5;
 
     Uint32 win_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | SDL_WINDOW_MAXIMIZED;
     if (borderless) win_flags |= SDL_WINDOW_BORDERLESS;
@@ -465,6 +480,7 @@ int main(int argc, char **argv) {
         .evt_video_cfg = evt_video_cfg,
         .evt_clipboard = evt_clipboard,
         .evt_device_name = evt_device_name,
+        .evt_screen_state = evt_screen_state,
         .evt_disconnected = evt_disconnected,
         .running = true,
         .stats = show_stats
@@ -482,8 +498,8 @@ int main(int argc, char **argv) {
     bool prev_muted = false;
     int prev_volume = pc_audio_get_volume(audio);
     pc_input_state_t input_state = {0};
-    input_state.screen_off = (cfg.flags & 1) != 0;
-    bool prev_screen_off = input_state.screen_off;
+    input_state.screen_off = false; // updated live by server MSG_SCREEN_STATE
+    bool prev_screen_off = false;
 
     while (!g_quit) {
         SDL_Event ev;
@@ -523,8 +539,22 @@ int main(int argc, char **argv) {
                 char *name = (char *)ev.user.data1;
                 if (name) {
                     snprintf(dev_name, sizeof(dev_name), "%s", name);
-                    SDL_SetWindowTitle(win, dev_name);
+                    char title[192];
+                    snprintf(title, sizeof(title), "%s%s%s", dev_name,
+                             prev_muted ? " [muted]" : "",
+                             input_state.screen_off ? " [screen off]" : "");
+                    SDL_SetWindowTitle(win, title);
                     free(name);
+                }
+            } else if (ev.type == evt_screen_state) {
+                input_state.screen_off = (ev.user.code != 0);
+                if (input_state.screen_off != prev_screen_off) {
+                    prev_screen_off = input_state.screen_off;
+                    char title[192];
+                    snprintf(title, sizeof(title), "%s [volume %d%%]%s%s", dev_name, prev_volume,
+                             prev_muted ? " [muted]" : "",
+                             input_state.screen_off ? " [screen off]" : "");
+                    SDL_SetWindowTitle(win, title);
                 }
             } else {
                 if (ev.type == SDL_WINDOWEVENT) {

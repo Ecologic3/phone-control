@@ -422,6 +422,7 @@ bool pc_conn_open_adb(pc_conn_t *c, const char *serial, const char *dex_path, co
 
     pid_t pid = fork();
     if (pid == 0) {
+        setpgid(0, 0);
         char shell_cmd[512];
         snprintf(shell_cmd, sizeof(shell_cmd),
                  "CLASSPATH=/data/local/tmp/phone-control-server.dex app_process / dev.phonecontrol.Server --socket %s",
@@ -476,6 +477,16 @@ void pc_conn_close(pc_conn_t *c) {
     if (c->write_mtx) {
         SDL_DestroyMutex(c->write_mtx);
         c->write_mtx = NULL;
+    }
+    if (c->server_pid > 0) {
+        // Give remote server a brief window to notice socket EOF and restore display power/settings cleanly
+        for (int i = 0; i < 25; i++) {
+            if (waitpid(c->server_pid, NULL, WNOHANG) == c->server_pid) {
+                c->server_pid = -1;
+                break;
+            }
+            usleep(20 * 1000);
+        }
     }
     if (c->server_pid > 0) {
         kill(c->server_pid, SIGTERM);

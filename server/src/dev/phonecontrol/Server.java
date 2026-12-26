@@ -34,6 +34,7 @@ public final class Server {
     private static final int MSG_AUDIO_PACKET = 0x04;
     private static final int MSG_CLIPBOARD    = 0x05;
     private static final int MSG_DEVICE_INFO  = 0x06;
+    private static final int MSG_SCREEN_STATE = 0x07;
 
     // Client -> Server message types
     private static final int CMD_TOUCH            = 0x10;
@@ -79,7 +80,7 @@ public final class Server {
             }
         }
 
-        Runtime.getRuntime().addShutdownHook(new Thread(DisplayPower::restoreIfOff));
+        Runtime.getRuntime().addShutdownHook(new Thread(DisplayPower::restoreAll));
 
         try {
             if (daemon) {
@@ -93,7 +94,7 @@ public final class Server {
             t.printStackTrace(System.err);
             System.exit(1);
         } finally {
-            DisplayPower.restoreIfOff();
+            DisplayPower.restoreAll();
         }
         System.exit(0);
     }
@@ -147,7 +148,7 @@ public final class Server {
                         System.err.println("[Daemon] client error: " + ioe.getMessage());
                     }
                 } finally {
-                    DisplayPower.restoreIfOff();
+                    DisplayPower.restoreAll();
                 }
             }
         }
@@ -210,11 +211,80 @@ public final class Server {
         });
         InputController input = new InputController(clipboard);
 
-        // Wake sleeping phone so initial frame streams immediately, then optionally turn physical OLED off
-        input.wakeUpIfAsleep();
-        if ((sessionFlags & 1) != 0) {
-            DisplayPower.setPowerMode(false);
+        // Wake sleeping phone so initial frame streams immediately
+        boolean wokeOnStart = !input.isScreenOn();
+        if (wokeOnStart) {
+            input.wakeUpIfAsleep();
         }
+
+        final boolean autoScreenOff = (sessionFlags & 1) != 0;
+        final boolean[] manualOverride = { false };
+        final boolean[] manualWantOff = { false };
+        final boolean[] sessionAlive = { true };
+
+        if (autoScreenOff) {
+            DisplayPower.enableStayAwake();
+        }
+
+        Thread screenPowerThread = new Thread(() -> {
+            if (wokeOnStart) {
+                try { Thread.sleep(400); } catch (InterruptedException ignored) { return; }
+            }
+            boolean lastSentState = !DisplayPower.isScreenOff();
+            boolean prevLocked = DisplayPower.isKeyguardLocked();
+            boolean prevInteractive = input.isScreenOn();
+            long unlockGraceUntil = 0;
+
+            while (sessionAlive[0]) {
+                try {
+                    boolean locked = DisplayPower.isKeyguardLocked();
+                    boolean interactive = input.isScreenOn();
+
+                    // Give Android a brief settle window after unlock or wake before blanking the panel
+                    if ((prevLocked && !locked) || (!prevInteractive && interactive)) {
+                        unlockGraceUntil = System.currentTimeMillis() + 300;
+                    }
+                    prevLocked = locked;
+                    prevInteractive = interactive;
+
+                    boolean wantOff;
+                    if (manualOverride[0]) {
+                        wantOff = manualWantOff[0];
+                    } else if (autoScreenOff) {
+                        // Keep physical OLED on while locked so fingerprint/PIN unlock stays visible
+                        wantOff = !locked && interactive;
+                    } else {
+                        wantOff = false;
+                    }
+
+                    long now = System.currentTimeMillis();
+                    if (wantOff && !DisplayPower.isScreenOff() && now >= unlockGraceUntil) {
+                        if (DisplayPower.setPowerMode(false)) {
+                            sendScreenState(out, writeLock, false);
+                            lastSentState = false;
+                        }
+                    } else if (!wantOff && DisplayPower.isScreenOff()) {
+                        if (DisplayPower.setPowerMode(true)) {
+                            sendScreenState(out, writeLock, true);
+                            lastSentState = true;
+                        }
+                    } else if (lastSentState == DisplayPower.isScreenOff()) {
+                        boolean curOn = !DisplayPower.isScreenOff();
+                        sendScreenState(out, writeLock, curOn);
+                        lastSentState = curOn;
+                    }
+
+                    Thread.sleep(200);
+                } catch (InterruptedException e) {
+                    break;
+                } catch (IOException ioe) {
+                    break;
+                } catch (Throwable ignored) {
+                }
+            }
+        }, "pc-screen-power");
+        screenPowerThread.setDaemon(true);
+        screenPowerThread.start();
 
         VideoStreamer video = new VideoStreamer(videoCodec, maxSize, bitrate, fps, new VideoStreamer.PacketSink() {
             @Override
@@ -333,7 +403,12 @@ public final class Server {
                         break;
                     case CMD_SET_SCREEN_POWER:
                         if (len >= 1) {
-                            DisplayPower.setPowerMode(payload[0] != 0);
+                            boolean on = (payload[0] != 0);
+                            manualOverride[0] = true;
+                            manualWantOff[0] = !on;
+                            if (DisplayPower.setPowerMode(on)) {
+                                sendScreenState(out, writeLock, on);
+                            }
                         }
                         break;
                     case CMD_ACTION:
@@ -355,10 +430,21 @@ public final class Server {
                 }
             }
         } finally {
+            sessionAlive[0] = false;
+            screenPowerThread.interrupt();
+            DisplayPower.restoreAll();
             audio.stop();
             video.stop();
             clipboard.stop();
-            DisplayPower.restoreIfOff();
+        }
+    }
+
+    private static void sendScreenState(DataOutputStream out, Object writeLock, boolean on) throws IOException {
+        synchronized (writeLock) {
+            out.writeByte(MSG_SCREEN_STATE);
+            out.writeInt(1);
+            out.writeByte(on ? 1 : 0);
+            out.flush();
         }
     }
 

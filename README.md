@@ -6,7 +6,7 @@ Lightweight, ultra-low-latency Android remote control for Linux.
 - **Phone audio forwarding** (48 kHz stereo Opus via a loopback `AudioPolicy`, with raw PCM16 option and automatic fallback; never reads or changes the phone's volume or mute)
 - **Full input control** (async `InputManager` touch/swipe, `Ctrl+drag` two-finger pinch-to-zoom, scroll wheel, mouse back/home/recents, full keyboard + UTF-8 text)
 - **Bidirectional clipboard sync** (`Ctrl+V` pushes host clipboard and pastes; phone copies sync back automatically)
-- **Physical OLED screen-off mode** (`Alt+O` or `--screen-off`, automatically restored on exit)
+- **Smart physical screen-off by default** (keeps the phone display on while locked so fingerprint/PIN unlock stays visible, automatically darkens the OLED once unlocked, keeps the device awake while plugged in, and restores on exit; toggle anytime with `Alt+O` or pass `--keep-screen-on`)
 - **Zero-ADB persistent wireless daemon mode** (bootstrap once per phone reboot via ADB, then reconnect over LAN or Tailscale with HMAC-SHA256 authentication and 0% idle battery usage)
 - **Tiny footprint**: ~68 KB native C11 desktop client + ~37 KB Android DEX server, zero external server JARs
 
@@ -79,7 +79,8 @@ phone-control --daemon-stop
     --hevc             Use HEVC (H.265) instead of H.264
     --no-audio         Disable phone audio forwarding
     --pcm-audio        Send uncompressed 48 kHz stereo PCM instead of Opus
-    --screen-off       Turn physical phone screen off while mirroring
+-S, --turn-screen-off  Turn physical phone screen off once unlocked (default)
+    --keep-screen-on   Keep physical phone screen on while mirroring
     --borderless       Borderless window
     --always-on-top    Keep window on top
     --stats            Print live FPS, bitrate, and audio stats to stderr
